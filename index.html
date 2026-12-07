@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>かめはめ波チャージ | エネルギー弾ゲーム</title>
+<meta name="description" content="長押しでエネルギーを溜めて、離してビーム発射。溜めている間はシールドでダメージ軽減。落ちてくる物を破壊していくブラウザゲーム。">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#0b1026;color:#f8fafc;display:flex;justify-content:center;padding:16px}
+.wrap{width:min(680px,100%)}
+h1{font-size:22px;margin:4px 0 10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:14px}
+.bar{height:10px;background:#1e293b;border-radius:99px;overflow:hidden;border:1px solid #334155;flex:1}
+.fill{height:100%;transition:width .08s}
+canvas{display:block;width:100%;height:400px;background:linear-gradient(180deg,#0b1026,#172554 65%,#111827);border-radius:16px;touch-action:none;user-select:none;-webkit-user-select:none}
+button{background:#0284c7;color:#fff;border:0;border-radius:99px;padding:10px 18px;font-size:15px;font-weight:700;cursor:pointer}
+.sub{color:#94a3b8;font-size:13px;line-height:1.6;margin-top:8px;text-align:center}
+.center{text-align:center;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>かめはめ波チャージ</h1>
+<div class="row"><strong>ENERGY BLAST</strong><span id="score">SCORE 0</span><span id="best">BEST 0</span></div>
+<div class="row"><span style="min-width:34px">HP</span><div class="bar"><div id="hpFill" class="fill" style="width:100%;background:#22c55e"></div></div><span id="hpT">100</span></div>
+<div class="row"><span style="min-width:34px">溜め</span><div class="bar"><div id="chFill" class="fill" style="width:0%;background:#38bdf8"></div></div><span id="chT">0%</span></div>
+<canvas id="cv" width="640" height="400"></canvas>
+<p class="sub" id="msg">長押しで溜める（溜めてる間はシールドでダメージ軽減）<br>離すとエネルギー弾を発射！ 大きく溜めるほど弾も爆発も大きくなるよ</p>
+<div class="center"><button id="start">スタート / リスタート</button></div>
+</div>
+<script>
+(function(){
+"use strict";
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+// ---- Sound effects (Web Audio, no external files) ----
+let AC=null,chargeOsc=null,chargeGain=null;
+function ac(){if(!AC){AC=new (window.AudioContext||window.webkitAudioContext)();}if(AC.state==='suspended')AC.resume();return AC;}
+function chargeStart(){try{const a=ac();chargeStop();chargeOsc=a.createOscillator();chargeGain=a.createGain();chargeOsc.type='sawtooth';chargeOsc.frequency.value=90;chargeGain.gain.value=0.04;chargeOsc.connect(chargeGain);chargeGain.connect(a.destination);chargeOsc.start();}catch(e){}}
+function chargeTick(c){if(chargeOsc){chargeOsc.frequency.value=90+c*4.2;}}
+function chargeStop(){try{if(chargeOsc){chargeOsc.stop();chargeOsc=null;}}catch(e){}}
+function tone(freq,dur,type,vol,slideTo){try{const a=ac(),o=a.createOscillator(),g=a.createGain();o.type=type||'square';o.frequency.value=freq;if(slideTo)o.frequency.exponentialRampToValueAtTime(slideTo,a.currentTime+dur);g.gain.value=vol||0.12;g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+dur);o.connect(g);g.connect(a.destination);o.start();o.stop(a.currentTime+dur);}catch(e){}}
+function noise(dur,vol){try{const a=ac(),len=a.sampleRate*dur,buf=a.createBuffer(1,len,a.sampleRate),d=buf.getChannelData(0);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*(1-i/len);const s=a.createBufferSource(),g=a.createGain(),f=a.createBiquadFilter();s.buffer=buf;f.type='lowpass';f.frequency.value=900;g.gain.value=vol||0.25;s.connect(f);f.connect(g);g.connect(a.destination);s.start();}catch(e){}}
+const sfx={
+  beam:function(power){tone(880,0.35,'sawtooth',0.16,110);noise(0.28,0.18);if(power>70)tone(140,0.4,'square',0.14,45);},
+  explosion:function(){noise(0.22,0.28);tone(180,0.2,'triangle',0.16,40);},
+  hit:function(shielded){tone(shielded?320:150,0.22,'square',0.16,70);noise(0.15,0.16);},
+  over:function(){tone(440,0.7,'sawtooth',0.14,55);}
+};
+// ---- Game ----
+let best=Number(localStorage.getItem('kame-best')||0);
+document.getElementById('best').textContent='BEST '+best;
+let running=false,score=0,hp=100,charge=0,charging=false,targets=[],parts=[],suck=[],bullets=[],rings=[],flashes=[],shake=0,beam=null,last=0,spawn=0,raf=null,startT=0;
+const P={x:320,y:352,r:20};
+function ui(){document.getElementById('score').textContent='SCORE '+score;document.getElementById('hpFill').style.width=Math.max(0,hp)+'%';document.getElementById('hpFill').style.background=hp>35?'#22c55e':'#ef4444';document.getElementById('hpT').textContent=Math.max(0,Math.ceil(hp));document.getElementById('chFill').style.width=charge+'%';document.getElementById('chFill').style.background=charge<30?'#38bdf8':(charge<60?'#818cf8':(charge<85?'#facc15':'#f97316'));document.getElementById('chT').style.fontWeight=charge>=100?'bold':'normal';document.getElementById('chT').textContent=Math.floor(charge)+'%';}
+function reset(){score=0;hp=100;charge=0;charging=false;targets=[];parts=[];suck=[];bullets=[];rings=[];flashes=[];shake=0;beam=null;spawn=0;startT=performance.now();running=true;ui();document.getElementById('msg').innerHTML='長押しで溜める（溜めてる間はシールドでダメージ軽減）<br>離すと発射！';if(raf)cancelAnimationFrame(raf);last=performance.now();raf=requestAnimationFrame(loop);}
+function spawnT(){const x=40+Math.random()*560,s=22+Math.random()*26,th=s>42?3:(s>32?2:1);targets.push({x:x,y:-30,r:s/2,hp:th,max:th,sp:55+Math.random()*55+Math.min(70,(performance.now()-startT)/1000*1.2),rot:Math.random()*6,vr:(Math.random()-.5)*1.5});}
+function boom(x,y,c,n){for(let i=0;i<(n||14);i++){const a=Math.random()*6.28,v=40+Math.random()*140;parts.push({x:x,y:y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:1,c:c});}}
+function fire(){if(!running)return;if(charge<5){charge=0;ui();return;}const power=charge;bullets.push({x:P.x,y:P.y-40,r:9+power*0.38,vy:430,power:power});tone(520,0.22,'square',0.13,980);noise(0.12,0.10);charge=0;suck=[];ui();}
+function explode(b){const radius=46+b.power*1.35,dmg=b.power<35?1:(b.power<70?2:4);targets.forEach(t=>{const dx=t.x-b.x,dy=t.y-b.y;if(Math.sqrt(dx*dx+dy*dy)<radius+t.r){t.hp-=dmg;if(t.hp<=0){t.dead=true;score+=t.max*100;boom(t.x,t.y,'#fbbf24',14);}}});targets=targets.filter(t=>!t.dead);rings.push({x:b.x,y:b.y,r:10,max:radius,t:1});flashes.push({x:b.x,y:b.y,r:radius*0.7,t:1});shake=Math.min(14,4+b.power*0.1);boom(b.x,b.y,b.power<60?'#7dd3fc':(b.power<85?'#fde68a':'#fdba74'),22);sfx.explosion();ui();}
+function hit(t){const raw=10+t.max*4,dmg=charging?raw*0.3:raw,wasCharging=charging;hp-=dmg;sfx.hit(wasCharging);boom(P.x,P.y,'#f87171',12);document.getElementById('msg').innerHTML=wasCharging?'シールドでダメージ軽減！ <b>-'+Math.ceil(dmg)+'</b>（通常 -'+Math.ceil(raw)+'）':'直撃… <b>-'+Math.ceil(dmg)+'</b>　長押し中はシールドで軽くなるよ';if(hp<=0){hp=0;running=false;chargeStop();sfx.over();if(score>best){best=score;localStorage.setItem('kame-best',best);document.getElementById('best').textContent='BEST '+best;}document.getElementById('msg').innerHTML='ゲームオーバー　SCORE '+score+'<br>もう一回やってみて';}ui();}
+function loop(now){if(!running)return;const dt=Math.min(.033,(now-last)/1000);last=now;spawn-=dt;if(spawn<=0){spawnT();spawn=Math.max(.38,.85-Math.min(.45,(now-startT)/1000*.006));}
+if(charging){charge=Math.min(100,charge+dt*55);chargeTick(charge);
+if(Math.random()<0.9){const a=Math.random()*6.28,d=60+Math.random()*70+charge*0.5;suck.push({x:P.x+Math.cos(a)*d,y:P.y-34+Math.sin(a)*d,a:a,d:d,sp:180+charge*2});}}
+suck.forEach(q=>{q.d-=q.sp*dt;q.x=P.x+Math.cos(q.a)*Math.max(4,q.d);q.y=P.y-34+Math.sin(q.a)*Math.max(4,q.d);});suck=suck.filter(q=>q.d>6);
+targets.forEach(t=>{t.y+=t.sp*dt;t.rot+=t.vr*dt;const dx=t.x-P.x,dy=t.y-P.y;if(Math.sqrt(dx*dx+dy*dy)<t.r+P.r+2){t.dead=true;hit(t);}});targets=targets.filter(t=>!t.dead&&t.y<440);
+parts.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt*1.8;});parts=parts.filter(p=>p.l>0);
+bullets.forEach(b=>{b.y-=b.vy*dt;let boomNow=b.y<-b.r;if(!boomNow){for(const t of targets){const dx=t.x-b.x,dy=t.y-b.y;if(Math.sqrt(dx*dx+dy*dy)<b.r+t.r){boomNow=true;break;}}}if(boomNow){b.dead=true;explode(b);}});bullets=bullets.filter(b=>!b.dead);rings.forEach(g=>{g.r+=(g.max-g.r)*dt*9;g.t-=dt*2.4;});rings=rings.filter(g=>g.t>0);flashes.forEach(f=>{f.t-=dt*3.2;});flashes=flashes.filter(f=>f.t>0);if(shake>0)shake=Math.max(0,shake-dt*26);
+draw();ui();if(running)raf=requestAnimationFrame(loop);}
+function draw(){ctx.save();if((charging&&charge>65)||shake>0){const sh=Math.max(charging?(charge-65)*0.12:0,shake);ctx.translate((Math.random()-.5)*sh,(Math.random()-.5)*sh);}ctx.clearRect(-10,-10,660,420);ctx.fillStyle='rgba(255,255,255,.7)';for(let i=0;i<28;i++){ctx.fillRect((i*83)%640,(i*47)%300,2,2);}
+targets.forEach(t=>{ctx.save();ctx.translate(t.x,t.y);ctx.rotate(t.rot);ctx.fillStyle=t.max==3?'#a855f7':(t.max==2?'#f97316':'#94a3b8');ctx.fillRect(-t.r,-t.r,t.r*2,t.r*2);ctx.strokeStyle='rgba(255,255,255,.8)';ctx.strokeRect(-t.r,-t.r,t.r*2,t.r*2);ctx.restore();ctx.fillStyle='#111827';ctx.fillRect(t.x-18,t.y-t.r-10,36,5);ctx.fillStyle='#22c55e';ctx.fillRect(t.x-18,t.y-t.r-10,36*(t.hp/t.max),5);});
+bullets.forEach(b=>{const cols=b.power<30?['#ffffff','#7dd3fc','rgba(56,189,248,0)']:(b.power<60?['#ffffff','#a5b4fc','rgba(99,102,241,0)']:(b.power<85?['#fffbeb','#facc15','rgba(234,179,8,0)']:['#ffffff','#fdba74','rgba(239,68,68,0)']));const g=ctx.createRadialGradient(b.x,b.y,1,b.x,b.y,b.r*1.7);g.addColorStop(0,cols[0]);g.addColorStop(.45,cols[1]);g.addColorStop(1,cols[2]);ctx.fillStyle=g;ctx.beginPath();ctx.arc(b.x,b.y,b.r*1.7,0,6.29);ctx.fill();ctx.beginPath();ctx.arc(b.x,b.y,b.r*.55,0,6.29);ctx.fillStyle='#fff';ctx.fill();});flashes.forEach(f=>{ctx.globalAlpha=Math.max(0,f.t)*0.85;ctx.fillStyle='#fff7ed';ctx.beginPath();ctx.arc(f.x,f.y,f.r,0,6.29);ctx.fill();ctx.globalAlpha=1;});rings.forEach(g=>{ctx.globalAlpha=Math.max(0,g.t);ctx.strokeStyle='#fde68a';ctx.lineWidth=4;ctx.beginPath();ctx.arc(g.x,g.y,g.r,0,6.29);ctx.stroke();ctx.globalAlpha=1;});
+if(charging){ctx.beginPath();ctx.arc(P.x,P.y,38+Math.sin(performance.now()/90)*3,0,6.29);ctx.strokeStyle='rgba(56,189,248,.95)';ctx.lineWidth=3;ctx.stroke();}
+ctx.beginPath();ctx.arc(P.x,P.y,P.r,0,6.29);ctx.fillStyle='#facc15';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+if(charging||charge>0){const pulse=charging?Math.sin(performance.now()/70)*(2+charge*0.04):0;const r=8+charge*.62+pulse;
+const cols=charge<30?['#ffffff','#7dd3fc','rgba(56,189,248,0)']:(charge<60?['#ffffff','#a5b4fc','rgba(99,102,241,0)']:(charge<85?['#fffbeb','#facc15','rgba(234,179,8,0)']:['#ffffff','#fdba74','rgba(239,68,68,0)']));
+const g=ctx.createRadialGradient(P.x,P.y-34,1,P.x,P.y-34,r);g.addColorStop(0,cols[0]);g.addColorStop(.4,cols[1]);g.addColorStop(1,cols[2]);ctx.fillStyle=g;ctx.beginPath();ctx.arc(P.x,P.y-34,r,0,6.29);ctx.fill();
+ctx.beginPath();ctx.arc(P.x,P.y-34,Math.max(3,r*.32),0,6.29);ctx.fillStyle='#ffffff';ctx.fill();
+if(charge>=85){ctx.strokeStyle='rgba(249,115,22,.8)';ctx.lineWidth=2;for(let i=0;i<3;i++){const a=performance.now()/120+i*2.1;ctx.beginPath();ctx.arc(P.x+Math.cos(a)*(r+6),P.y-34+Math.sin(a)*(r+6),3,0,6.29);ctx.stroke();}}
+if(charge>=100){ctx.fillStyle='#fff';ctx.font='bold 20px sans-serif';ctx.textAlign='center';ctx.fillText('MAX!',P.x,P.y-34-r-10);}}
+suck.forEach(q=>{ctx.fillStyle=charge<60?'#7dd3fc':(charge<85?'#fde68a':'#fdba74');ctx.beginPath();ctx.arc(q.x,q.y,2.5,0,6.29);ctx.fill();});
+parts.forEach(p=>{ctx.globalAlpha=Math.max(0,p.l);ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,3,0,6.29);ctx.fill();ctx.globalAlpha=1;});
+if(!running&&hp<=0){ctx.fillStyle='rgba(0,0,0,.45)';ctx.fillRect(0,0,640,400);ctx.fillStyle='#fff';ctx.font='bold 34px sans-serif';ctx.textAlign='center';ctx.fillText('GAME OVER',320,195);}ctx.restore();}
+function down(e){e.preventDefault();ac();if(!running)reset();if(!charging){charging=true;chargeStart();}}
+function up(e){e.preventDefault();if(charging){charging=false;chargeStop();fire();}}
+cv.addEventListener('pointerdown',down);window.addEventListener('pointerup',up);
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat){ac();if(!running)reset();if(!charging){charging=true;chargeStart();}}});
+document.addEventListener('keyup',e=>{if(e.code==='Space'&&charging){charging=false;chargeStop();fire();}});
+document.getElementById('start').addEventListener('click',function(){ac();reset();});
+draw();ui();
+})();
+</script>
+</body>
+</html>
